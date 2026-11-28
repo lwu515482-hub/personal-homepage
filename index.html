@@ -128,6 +128,26 @@
     .update-date { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
     .update-text { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .update-delete { margin-top: 6px; }
+    .update-gallery, .image-preview-list {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+      max-width: 390px; margin-top: 11px;
+    }
+    .update-gallery a, .image-preview {
+      position: relative; display: block; aspect-ratio: 1; overflow: hidden;
+      border-radius: 10px; background: #edf0f6;
+    }
+    .update-gallery img, .image-preview img { width: 100%; height: 100%; object-fit: cover; }
+    .image-select-button {
+      border: 1px solid #dfe5ff; border-radius: 9px; padding: 8px 11px;
+      color: var(--blue); background: #f3f5ff; font-size: 12px; font-weight: 650;
+    }
+    .image-select-button:hover { background: #e9edff; }
+    .image-preview-remove {
+      position: absolute; top: 5px; right: 5px; padding: 4px 7px;
+      color: white; background: rgba(25,35,58,.72); border: 0; border-radius: 7px;
+      font-size: 11px;
+    }
+    .image-help { color: var(--muted); font-size: 11px; margin: 7px 0 0; }
     .form-panel { padding: 19px; }
     .form-panel h3 { margin: 0 0 4px; font-size: 15px; }
     .form-panel > p { color: var(--muted); font-size: 12px; margin: 0 0 15px; }
@@ -227,6 +247,11 @@
             <input id="update-date" type="date" required>
             <label for="update-text">发生了什么</label>
             <textarea id="update-text" maxlength="500" placeholder="今天遇见了什么有意思的事？" required></textarea>
+            <label>添加图片（最多 5 张，每张不超过 5 MB）</label>
+            <input class="sr-only" id="update-images" type="file" accept="image/*" multiple>
+            <button class="image-select-button" id="select-images-button" type="button">＋ 选择图片</button>
+            <div class="image-preview-list" id="selected-images" aria-live="polite"></div>
+            <p class="image-help">图片和动态一样，仅保存在当前浏览器中。</p>
             <button class="button save-button" type="submit">保存这条记录</button>
           </form>
         </div>
@@ -245,7 +270,12 @@
     const DB_VERSION = 1;
     let database;
     let toastTimer;
-    let activeUrls = [];
+    let activeProgramUrls = [];
+    let activeUpdateUrls = [];
+    let selectedImages = [];
+    let selectedImageUrls = [];
+    const MAX_UPDATE_IMAGES = 5;
+    const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 
     function openDatabase() {
       return new Promise((resolve, reject) => {
@@ -325,8 +355,8 @@
 
     async function renderPrograms() {
       const programs = (await allRecords("programs")).sort((a, b) => b.addedAt - a.addedAt);
-      activeUrls.forEach(URL.revokeObjectURL);
-      activeUrls = [];
+      activeProgramUrls.forEach(URL.revokeObjectURL);
+      activeProgramUrls = [];
       const list = document.querySelector("#program-list");
       list.replaceChildren();
       document.querySelector("#program-count").textContent = `${programs.length} 个作品`;
@@ -356,7 +386,7 @@
         const actions = document.createElement("div");
         actions.className = "project-actions";
         const url = URL.createObjectURL(program.file);
-        activeUrls.push(url);
+        activeProgramUrls.push(url);
         const download = document.createElement("a");
         download.className = "text-button";
         download.href = url;
@@ -380,6 +410,8 @@
 
     async function renderUpdates() {
       const updates = (await allRecords("updates")).sort((a, b) => b.date.localeCompare(a.date) || b.addedAt - a.addedAt);
+      activeUpdateUrls.forEach(URL.revokeObjectURL);
+      activeUpdateUrls = [];
       const list = document.querySelector("#update-list");
       list.replaceChildren();
       document.querySelector("#update-count").textContent = `${updates.length} 条记录`;
@@ -403,6 +435,28 @@
         const text = document.createElement("div");
         text.className = "update-text";
         text.textContent = update.text;
+        content.append(date, text);
+        const images = Array.isArray(update.images) ? update.images : [];
+        if (images.length) {
+          const gallery = document.createElement("div");
+          gallery.className = "update-gallery";
+          images.forEach((image, index) => {
+            const url = URL.createObjectURL(image.blob);
+            activeUpdateUrls.push(url);
+            const link = document.createElement("a");
+            link.href = url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.setAttribute("aria-label", `查看图片 ${index + 1}`);
+            const thumbnail = document.createElement("img");
+            thumbnail.src = url;
+            thumbnail.alt = `新鲜事图片 ${index + 1}`;
+            thumbnail.loading = "lazy";
+            link.append(thumbnail);
+            gallery.append(link);
+          });
+          content.append(gallery);
+        }
         const remove = makeButton("删除这条记录", "text-button delete update-delete", async () => {
           try {
             await removeRecord("updates", update.id);
@@ -412,7 +466,7 @@
             showToast(`删除失败：${error.message}`);
           }
         });
-        content.append(date, text, remove);
+        content.append(remove);
         item.append(marker, content);
         list.append(item);
       }
@@ -447,14 +501,69 @@
       document.querySelector("#update-form").scrollIntoView({ behavior: "smooth", block: "center" });
     });
 
+    function renderSelectedImages() {
+      selectedImageUrls.forEach(URL.revokeObjectURL);
+      selectedImageUrls = [];
+      const container = document.querySelector("#selected-images");
+      container.replaceChildren();
+      selectedImages.forEach((file, index) => {
+        const preview = document.createElement("div");
+        preview.className = "image-preview";
+        const url = URL.createObjectURL(file);
+        selectedImageUrls.push(url);
+        const image = document.createElement("img");
+        image.src = url;
+        image.alt = `待添加图片 ${index + 1}`;
+        const remove = makeButton("移除", "image-preview-remove", () => {
+          selectedImages.splice(index, 1);
+          renderSelectedImages();
+        });
+        preview.append(image, remove);
+        container.append(preview);
+      });
+    }
+
+    document.querySelector("#select-images-button").addEventListener("click", () => {
+      document.querySelector("#update-images").click();
+    });
+
+    document.querySelector("#update-images").addEventListener("change", (event) => {
+      const files = Array.from(event.target.files || []);
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) {
+          showToast("请选择图片文件");
+          continue;
+        }
+        if (file.size > MAX_IMAGE_SIZE) {
+          showToast(`${file.name} 超过 5 MB，未添加`);
+          continue;
+        }
+        if (selectedImages.length >= MAX_UPDATE_IMAGES) {
+          showToast("一条新鲜事最多添加 5 张图片");
+          break;
+        }
+        selectedImages.push(file);
+      }
+      renderSelectedImages();
+      event.target.value = "";
+    });
+
     document.querySelector("#update-form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const date = document.querySelector("#update-date").value;
       const text = document.querySelector("#update-text").value.trim();
       if (!date || !text) return;
       try {
-        await saveRecord("updates", { id: crypto.randomUUID(), date, text, addedAt: Date.now() });
+        await saveRecord("updates", {
+          id: crypto.randomUUID(),
+          date,
+          text,
+          images: selectedImages.map((file) => ({ name: file.name, type: file.type, blob: file })),
+          addedAt: Date.now()
+        });
         document.querySelector("#update-text").value = "";
+        selectedImages = [];
+        renderSelectedImages();
         await renderUpdates();
         showToast("已保存这条新鲜事");
       } catch (error) {
